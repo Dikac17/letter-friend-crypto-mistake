@@ -32,14 +32,32 @@ def main() -> int:
         print(f"error: letter is {len(text)} characters, must be 1-700", file=sys.stderr)
         return 1
 
+    # Validate UTF-8 round-trip explicitly so a bad encoding fails
+    # before anything is written, not partway through the file.
+    try:
+        payload = text.encode("utf-8")
+        if payload.decode("utf-8") != text:
+            raise ValueError("letter does not round-trip as UTF-8")
+    except (UnicodeError, ValueError) as exc:
+        print(f"error: letter is not valid UTF-8: {exc}", file=sys.stderr)
+        return 1
+
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     fd, tmp_path = tempfile.mkstemp(dir=OUTPUT_DIR, prefix=".entry-", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, OUTPUT_PATH)
+        # fsync the directory so the rename itself survives a crash.
+        dir_fd = os.open(OUTPUT_DIR, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except BaseException:
         try:
             os.unlink(tmp_path)
